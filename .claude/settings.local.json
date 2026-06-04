@@ -4,8 +4,8 @@
       "Bash(python *)",
       "Bash(pip show *)",
       "Bash(pip list *)",
-      "Bash(uvicorn app.main:app --host 0.0.0.0 --port 8000)",
-      "Bash(curl -s http://localhost:8000/health)",
+      "Bash(uvicorn app.main:app --host 0.0.0.0 --port 8001)",
+      "Bash(curl -s http://localhost:8001/health)",
       "Bash(system_profiler SPHardwareDataType)",
       "Bash(huggingface-cli whoami *)"
     ]
