@@ -1,0 +1,9 @@
+# Virtual environments
+myvenv/
+
+
+# Python
+__pycache__/
+*.pycmyenv
+myenv/
+venv/

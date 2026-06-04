@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ASR Chat</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1d27;
+    --border: #2a2d3a;
+    --text: #e2e8f0;
+    --muted: #64748b;
+    --accent: #6366f1;
+    --accent-hover: #818cf8;
+    --danger: #ef4444;
+    --success: #22c55e;
+    --warn: #f59e0b;
+    --radius: 12px;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 15px;
+    line-height: 1.6;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 16px;
+    gap: 16px;
+  }
+
+  header {
+    width: 100%;
+    max-width: 720px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  h1 { font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
+
+  #status-dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: background .3s;
+  }
+  #status-dot.connecting { background: var(--warn); }
+  #status-dot.recording  { background: var(--danger); animation: pulse 1.2s ease-in-out infinite; }
+  #status-dot.ok         { background: var(--success); }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: .4; }
+  }
+
+  #transcript-wrap {
+    flex: 1;
+    width: 100%;
+    max-width: 720px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow-y: auto;
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .entry {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    animation: fadein .2s ease;
+  }
+  @keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; } }
+
+  .entry time {
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .entry p { font-size: 15px; }
+
+  #placeholder {
+    margin: auto;
+    color: var(--muted);
+    font-size: 14px;
+    text-align: center;
+    user-select: none;
+  }
+
+  #status-bar {
+    width: 100%;
+    max-width: 720px;
+    font-size: 13px;
+    color: var(--muted);
+    text-align: center;
+    min-height: 20px;
+  }
+
+  #btn {
+    width: 100%;
+    max-width: 720px;
+    padding: 14px;
+    border-radius: var(--radius);
+    border: none;
+    cursor: pointer;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: .01em;
+    background: var(--accent);
+    color: #fff;
+    transition: background .2s, transform .1s;
+  }
+  #btn:hover  { background: var(--accent-hover); }
+  #btn:active { transform: scale(.98); }
+  #btn.stop   { background: var(--danger); }
+  #btn.stop:hover { background: #f87171; }
+  #btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ASR Chat</h1>
+  <span id="status-dot" title="idle"></span>
+</header>
+
+<div id="transcript-wrap">
+  <div id="placeholder">Press Start to begin recording</div>
+</div>
+
+<div id="status-bar"></div>
+
+<button id="btn">Start</button>
+
+<script>
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/transcribe`;
+const CHUNK_SAMPLES = 8192;   // ~170 ms at 48 kHz — balance latency vs. overhead
+const RECONNECT_BASE_MS = 1_000;
+const RECONNECT_MAX_MS  = 30_000;
+
+// ---------------------------------------------------------------------------
+// AudioWorklet source — injected as a Blob URL so we stay single-file
+// ---------------------------------------------------------------------------
+const WORKLET_SRC = `
+class AudioCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buf = [];
+    this._target = ${CHUNK_SAMPLES};
+  }
+  process(inputs) {
+    const ch = inputs[0]?.[0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) this._buf.push(ch[i]);
+    if (this._buf.length >= this._target) {
+      this.port.postMessage(new Float32Array(this._buf));
+      this._buf = [];
+    }
+    return true;
+  }
+}
+registerProcessor("audio-capture", AudioCaptureProcessor);
+`;
+
+// ---------------------------------------------------------------------------
+// UI helpers
+// ---------------------------------------------------------------------------
+const dot       = document.getElementById("status-dot");
+const wrap      = document.getElementById("transcript-wrap");
+const statusBar = document.getElementById("status-bar");
+const btn       = document.getElementById("btn");
+const ph        = document.getElementById("placeholder");
+
+function setDot(state) {
+  dot.className = state;
+  dot.title = state;
+}
+
+function setStatus(msg) { statusBar.textContent = msg; }
+
+function addEntry(text) {
+  ph?.remove();
+  const entry = document.createElement("div");
+  entry.className = "entry";
+  const t = document.createElement("time");
+  t.textContent = new Date().toLocaleTimeString();
+  const p = document.createElement("p");
+  p.textContent = text;
+  entry.appendChild(t);
+  entry.appendChild(p);
+  wrap.appendChild(entry);
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+// ---------------------------------------------------------------------------
+// Session state
+// ---------------------------------------------------------------------------
+let audioCtx    = null;
+let workletNode = null;
+let micStream   = null;
+let ws          = null;
+let recording   = false;
+
+// ---------------------------------------------------------------------------
+// Start recording
+// ---------------------------------------------------------------------------
+async function start() {
+  btn.disabled = true;
+  setDot("connecting");
+  setStatus("Requesting microphone…");
+
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  } catch (err) {
+    setStatus(`Microphone error: ${err.message}`);
+    setDot("");
+    btn.disabled = false;
+    return;
+  }
+
+  audioCtx = new AudioContext();
+  const sampleRate = audioCtx.sampleRate;
+
+  const blobUrl = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
+  try {
+    await audioCtx.audioWorklet.addModule(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+
+  setStatus("Connecting to server…");
+
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = "arraybuffer";
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "config", sample_rate: sampleRate }));
+
+    workletNode = new AudioWorkletNode(audioCtx, "audio-capture");
+    workletNode.port.onmessage = (e) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(e.data.buffer);
+      }
+    };
+
+    const src = audioCtx.createMediaStreamSource(micStream);
+    src.connect(workletNode);
+    // intentionally NOT connecting workletNode to destination (no echo)
+
+    recording = true;
+    btn.textContent = "Stop";
+    btn.className = "stop";
+    btn.disabled = false;
+    setDot("recording");
+    setStatus("Recording…");
+  };
+
+  ws.onmessage = (e) => {
+    const data = JSON.parse(e.data);
+    if (data.type === "transcript" && data.text) {
+      addEntry(data.text);
+      setStatus("Recording…");
+    } else if (data.type === "stopped") {
+      cleanup(false);
+    }
+  };
+
+  ws.onerror = () => setStatus("WebSocket error — check server.");
+
+  ws.onclose = (e) => {
+    if (recording) {
+      setStatus(`Connection lost (${e.code}) — stopping.`);
+      cleanup(false);
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Stop recording
+// ---------------------------------------------------------------------------
+function stop() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) { cleanup(false); return; }
+  btn.disabled = true;
+  setStatus("Finishing…");
+  ws.send(JSON.stringify({ type: "stop" }));
+  // server will reply with "stopped" → cleanup via onmessage
+}
+
+// ---------------------------------------------------------------------------
+// Cleanup
+// ---------------------------------------------------------------------------
+function cleanup(sendStop) {
+  recording = false;
+
+  workletNode?.disconnect();
+  workletNode = null;
+
+  micStream?.getTracks().forEach((t) => t.stop());
+  micStream = null;
+
+  audioCtx?.close();
+  audioCtx = null;
+
+  if (sendStop && ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "stop" }));
+  }
+  ws?.close();
+  ws = null;
+
+  btn.textContent = "Start";
+  btn.className = "";
+  btn.disabled = false;
+  setDot("ok");
+  setStatus("Session ended.");
+}
+
+// ---------------------------------------------------------------------------
+// Button handler
+// ---------------------------------------------------------------------------
+btn.addEventListener("click", () => {
+  if (!recording) {
+    start();
+  } else {
+    stop();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Browser support check
+// ---------------------------------------------------------------------------
+if (!("AudioWorklet" in (window.AudioContext?.prototype ?? {})) &&
+    !("AudioWorklet" in (window.webkitAudioContext?.prototype ?? {}))) {
+  // Simpler check:
+  if (!window.AudioContext && !window.webkitAudioContext) {
+    btn.disabled = true;
+    setStatus("Browser does not support Web Audio API.");
+  }
+}
+</script>
+</body>
+</html>
