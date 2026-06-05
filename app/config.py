@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     app_name: str = "ASR Chat"
     model_repo: str = "mlx-community/whisper-large-v3-turbo"
     host: str = "0.0.0.0"
-    port: int = 8000
+    port: int = 8001
     log_level: str = "info"
 
 
